@@ -65,7 +65,27 @@ export async function POST(req: Request) {
 
   // Урсгалын үйл явдал бүрд серверийн цагийг тэмдэглэж, "data-trace" хэсэг болгон нэмж илгээнэ.
   // Вэб тал эдгээрээс агентын ажиллагааны цагийн шугам, хэмжүүрийг бодит цагт зурна.
-  type Chunk = { type: string; toolName?: string; toolCallId?: string; errorText?: string };
+  type SubCall = { toolCallId: string; toolName: string; args?: unknown };
+  type SubResult = { toolCallId: string; toolName: string; result?: unknown };
+  type Chunk = {
+    type: string;
+    toolName?: string;
+    toolCallId?: string;
+    errorText?: string;
+    // Мэргэжилтэн агентын (subagent) явцын мэдээлэл: "data-tool-agent".
+    id?: string;
+    ancestry?: { toolCallId?: string }[];
+    data?: {
+      id?: string;
+      status?: string;
+      toolCalls?: SubCall[];
+      toolResults?: SubResult[];
+      steps?: { usage?: Record<string, unknown> }[];
+    };
+  };
+  // Мэргэжилтэн агент бүрийн (run id-аар) өмнө нь харсан tool дуудлага, алхмын тоо.
+  type SubState = { tools: Map<string, { id: string; name: string; args?: unknown; result?: unknown; done: boolean }>; steps: number };
+  const subs = new Map<string, SubState>();
   const traced = (stream as unknown as ReadableStream<Chunk>).pipeThrough(
     new TransformStream<Chunk, unknown>({
       async transform(chunk, controller) {
@@ -82,6 +102,42 @@ export async function POST(req: Request) {
           controller.enqueue({ type: "data-trace", data: { t: Date.now() - t0, ...data } });
 
         switch (chunk.type) {
+          // Гол агент асуултыг мэргэжилтэн агент руу дамжуулахад Mastra тэр агентын бүрэн төлөвийг дахин дахин илгээдэг.
+          // Эндээс шинэ tool дуудлага, үр дүн, алхмын токеныг ялгаж trace болгоод, вэб рүү зөвхөн товч хувилбарыг дамжуулна.
+          case "data-tool-agent": {
+            const runId = chunk.id ?? "";
+            const parent = chunk.ancestry?.[0]?.toolCallId ?? "";
+            const st = subs.get(runId) ?? { tools: new Map(), steps: 0 };
+            subs.set(runId, st);
+            let ran = false;
+            for (const c of chunk.data?.toolCalls ?? []) {
+              if (st.tools.has(c.toolCallId)) continue;
+              st.tools.set(c.toolCallId, { id: c.toolCallId, name: c.toolName, args: c.args, done: false });
+              trace({ ev: "sub-call", parent, toolCallId: c.toolCallId, toolName: c.toolName });
+            }
+            for (const res of chunk.data?.toolResults ?? []) {
+              const known = st.tools.get(res.toolCallId) ?? { id: res.toolCallId, name: res.toolName, done: false };
+              if (known.done) continue;
+              st.tools.set(res.toolCallId, { ...known, result: res.result, done: true });
+              trace({ ev: "sub-result", parent, toolCallId: res.toolCallId, toolName: res.toolName });
+              ran = true;
+            }
+            const steps = chunk.data?.steps ?? [];
+            for (let i = st.steps; i < steps.length; i++) {
+              trace({ ev: "sub-step", parent, usage: toUsage(steps[i].usage) });
+            }
+            st.steps = Math.max(st.steps, steps.length);
+            controller.enqueue({
+              type: "data-tool-agent",
+              // Зөвшөөрлийн дараах үргэлжлэл өмнөх хэсгийг дарж бичихгүйн тулд хүсэлт бүрд өөр id.
+              id: `${runId}:${t0}`,
+              data: { agent: chunk.data?.id, parent, status: chunk.data?.status, tools: [...st.tools.values()] },
+            });
+            if (ran) await snapshot();
+            return;
+          }
+          case "data-tool-agent-step":
+            return;
           case "start":
             controller.enqueue(chunk);
             trace({ ev: "start" });

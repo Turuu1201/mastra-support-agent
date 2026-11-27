@@ -78,7 +78,7 @@ const envInt = (name: string, fallback: number) => {
 
 /** Чатын хүсэлт: нэг IP-ээс минутад N, бүх хэрэглэгчээс өдөрт M. */
 export function chatRateLimit(req: Request): Response | null {
-  const perMinute = rateLimit(`chat:${clientIp(req)}`, envInt("CHAT_LIMIT_PER_MINUTE", 8), MINUTE);
+  const perMinute = rateLimit(`chat:${clientIp(req)}`, envInt("CHAT_LIMIT_PER_MINUTE", 4), MINUTE);
   if (!perMinute.ok) return tooMany(`Хэт олон хүсэлт илгээлээ. ${perMinute.retryAfter} секундын дараа дахин оролдоно уу.`, perMinute.retryAfter);
   const perDay = rateLimit("chat:all", envInt("CHAT_LIMIT_PER_DAY", 200), DAY);
   if (!perDay.ok) return tooMany("Өнөөдрийн хүсэлтийн хязгаар дууслаа. Маргааш дахин оролдоно уу.", perDay.retryAfter);

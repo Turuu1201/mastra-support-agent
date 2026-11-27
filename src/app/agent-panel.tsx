@@ -12,12 +12,17 @@ type TraceEvent = {
     | "tool-call"
     | "tool-result"
     | "approval-request"
+    | "sub-call"
+    | "sub-result"
+    | "sub-step"
     | "text-start"
     | "step-finish"
     | "finish"
     | "error";
   toolName?: string;
   toolCallId?: string;
+  /** Мэргэжилтэн агентын үйл явдал: түүнийг дуудсан гол агентын tool дуудлагын id. */
+  parent?: string;
   failed?: boolean;
   denied?: boolean;
   usage?: Usage | null;
@@ -33,6 +38,9 @@ type ToolSpan = {
   failed?: boolean;
   /** Human-in-the-loop: хүний зөвшөөрөл хүлээсэн tool-ийн төлөв. */
   approval?: "pending" | "approved" | "denied";
+  /** Мэргэжилтэн агент руу дамжуулсан бол тэр агентын дуудсан tool-ууд, LLM хүсэлтийн тоо. */
+  subs?: ToolSpan[];
+  subSteps?: number;
 };
 type Step = { n: number; start: number; end?: number; usage?: Usage; tools: ToolSpan[]; textAt?: number };
 type Run = {
@@ -40,6 +48,9 @@ type Run = {
   end?: number;
   ttft?: number;
   total?: Usage;
+  /** Мэргэжилтэн агентуудын зарцуулсан токен, LLM хүсэлтийн тоо (гол агентын тоонд ордоггүй). */
+  subUsage: Usage;
+  subSteps: number;
   model?: string;
   error?: string;
   /** Одоогийн хэсгийн (segment) эхлэх цэг. Зөвшөөрлийн дараа үргэлжилсэн хүсэлтийн цагийг өмнөхөд залгана. */
@@ -49,6 +60,9 @@ type Run = {
 };
 
 const TOOL_LABELS: Record<string, string> = {
+  "agent-salesAgent": "→ Борлуулалтын агент",
+  "agent-orderAgent": "→ Захиалгын агент",
+  "agent-knowledgeAgent": "→ Мэдлэгийн сангийн агент",
   searchProducts: "Бараа хайх",
   getOrder: "Захиалга шалгах",
   listCustomerOrders: "Хэрэглэгчийн захиалгууд",
@@ -64,7 +78,13 @@ function traceOf(m: UIMessage): TraceEvent[] {
 }
 
 function buildRun(events: TraceEvent[]): Run {
-  const run: Run = { steps: [], offset: 0, lastT: 0 };
+  const run: Run = { steps: [], offset: 0, lastT: 0, subUsage: { input: 0, output: 0, total: 0 }, subSteps: 0 };
+  const findTool = (id: string | undefined) => {
+    for (const st of run.steps) {
+      const tool = st.tools.find((x) => x.id === id);
+      if (tool) return tool;
+    }
+  };
   let cur: Step | undefined;
   for (const raw of events) {
     // Хүн зөвшөөрсний дараа агент шинэ хүсэлтээр үргэлжилдэг бөгөөд серверийн цаг 0-ээс дахин эхэлнэ.
@@ -95,15 +115,50 @@ function buildRun(events: TraceEvent[]): Run {
             tool.failed = e.failed;
             if (e.denied) tool.approval = "denied";
             else if (tool.approval === "pending") tool.approval = "approved";
+            for (const sub of tool.subs ?? []) {
+              if (sub.approval === "pending") sub.approval = e.denied ? "denied" : "approved";
+              sub.end ??= e.t;
+            }
           }
         }
         break;
       case "approval-request":
         for (const s of run.steps) {
           const tool = s.tools.find((x) => x.id === e.toolCallId);
-          if (tool) tool.approval = "pending";
+          if (tool) {
+            tool.approval = "pending";
+            // Мэргэжилтэн агентын дотор зогссон tool (хамгийн сүүлийн дуусаагүй) мөн хүлээж байна.
+            const waiting = (tool.subs ?? []).filter((x) => x.end === undefined).pop();
+            if (waiting) waiting.approval = "pending";
+          }
         }
         break;
+      case "sub-call": {
+        const parent = findTool(e.parent);
+        if (parent && !(parent.subs ?? []).some((x) => x.id === e.toolCallId)) {
+          (parent.subs ??= []).push({ id: e.toolCallId ?? "", name: e.toolName ?? "tool", start: e.t });
+        }
+        break;
+      }
+      case "sub-result": {
+        const sub = findTool(e.parent)?.subs?.find((x) => x.id === e.toolCallId);
+        if (sub) {
+          sub.end = e.t;
+          if (sub.approval === "pending") sub.approval = "approved";
+        }
+        break;
+      }
+      case "sub-step": {
+        const parent = findTool(e.parent);
+        if (parent) parent.subSteps = (parent.subSteps ?? 0) + 1;
+        run.subSteps += 1;
+        if (e.usage) {
+          run.subUsage.input += e.usage.input;
+          run.subUsage.output += e.usage.output;
+          run.subUsage.total += e.usage.total;
+        }
+        break;
+      }
       case "text-start":
         if (run.ttft === undefined) run.ttft = e.t;
         if (cur && cur.textAt === undefined) cur.textAt = e.t;
@@ -135,8 +190,30 @@ function buildRun(events: TraceEvent[]): Run {
     }
     if (sum.total > 0) run.total = sum;
   }
+  // Нийт дүнд мэргэжилтэн агентуудын токеныг нэмнэ.
+  if (run.subUsage.total > 0) {
+    const base = run.total ?? { input: 0, output: 0, total: 0 };
+    run.total = {
+      input: base.input + run.subUsage.input,
+      output: base.output + run.subUsage.output,
+      total: base.total + run.subUsage.total,
+    };
+  }
   return run;
 }
+
+const isAgentTool = (t: ToolSpan) => t.name.startsWith("agent-");
+// Бодит ажил хийсэн tool-ууд: мэргэжилтэн рүү дамжуулсан бол түүний доторх tool-ууд, үгүй бол tool өөрөө.
+const leafTools = (r: Run) => r.steps.flatMap((st) => st.tools.flatMap((t) => (isAgentTool(t) ? (t.subs ?? []) : [t])));
+const delegations = (r: Run) => r.steps.reduce((n, st) => n + st.tools.filter(isAgentTool).length, 0);
+const approvalText = (a: ToolSpan["approval"], fallback: string) =>
+  a === "pending"
+    ? "зөвшөөрөл хүлээж байна"
+    : a === "approved"
+      ? "хүн зөвшөөрсөн"
+      : a === "denied"
+        ? "хүн татгалзсан"
+        : fallback;
 
 const fmtMs = (ms: number | undefined) => {
   if (ms === undefined) return "—";
@@ -159,7 +236,7 @@ export function AgentPanel({
   // Хүсэлт илгээгээд хариу эхлээгүй үед өмнөх хариуг биш, хоосон шинэ ажиллагааг харуулна.
   const waiting = busy && last?.role === "user";
   const run: Run | null = waiting
-    ? { steps: [], offset: 0, lastT: 0 }
+    ? { steps: [], offset: 0, lastT: 0, subUsage: { input: 0, output: 0, total: 0 }, subSteps: 0 }
     : (assistantRuns[assistantRuns.length - 1] ?? null);
   const live = busy && run !== null && run.end === undefined;
 
@@ -177,8 +254,8 @@ export function AgentPanel({
 
   const session = assistantRuns.reduce(
     (acc, r) => {
-      acc.requests += r.steps.length;
-      acc.tools += r.steps.reduce((n, s) => n + s.tools.length, 0);
+      acc.requests += r.steps.length + r.subSteps;
+      acc.tools += leafTools(r).length;
       acc.tokens += r.total?.total ?? 0;
       return acc;
     },
@@ -195,11 +272,9 @@ export function AgentPanel({
 
   const elapsed = run.end ?? (live ? Math.max(now, run.lastT) : run.lastT);
   const scale = Math.max(elapsed, 1);
-  const toolCount = run.steps.reduce((n, s) => n + s.tools.length, 0);
-  const toolMs = run.steps.reduce(
-    (n, s) => n + s.tools.reduce((m, t) => m + ((t.end ?? (live && !t.approval ? now : t.start)) - t.start), 0),
-    0,
-  );
+  const leaves = leafTools(run);
+  const toolCount = leaves.length;
+  const toolMs = leaves.reduce((m, t) => m + ((t.end ?? (live && !t.approval ? now : t.start)) - t.start), 0);
 
   return (
     <div className="flex flex-col gap-5 p-4 text-xs">
@@ -224,12 +299,12 @@ export function AgentPanel({
           <Metric label="Нийт хугацаа" value={fmtMs(elapsed)} />
           <Metric label="Эхний текст хүртэл" value={fmtMs(run.ttft)} />
           <Metric label="Tool-д зарцуулсан" value={toolCount ? fmtMs(toolMs) : "—"} />
-          <Metric label="LLM хүсэлт" value={String(run.steps.length)} />
+          <Metric label="LLM хүсэлт" value={String(run.steps.length + run.subSteps)} />
           <Metric label="Tool дуудлага" value={String(toolCount)} />
           <Metric label="Нийт токен" value={fmtNum(run.total?.total)} />
           <Metric label="Оролтын токен" value={fmtNum(run.total?.input)} />
           <Metric label="Гаралтын токен" value={fmtNum(run.total?.output)} />
-          <Metric label="Загвар" value={run.model || "—"} small />
+          <Metric label="Агент дамжуулалт" value={String(delegations(run))} />
         </div>
       </section>
 
@@ -258,26 +333,35 @@ export function AgentPanel({
                   />
                   {s.tools.map((t) => {
                     const tEnd = t.end ?? (live && !t.approval ? Math.max(now, t.start) : t.start);
+                    const isAgent = isAgentTool(t);
                     return (
-                      <Row
-                        key={t.id}
-                        indent
-                        label={TOOL_LABELS[t.name] ?? t.name}
-                        sub={
-                          t.approval === "pending"
-                            ? "зөвшөөрөл хүлээж байна"
-                            : t.approval === "approved"
-                              ? "хүн зөвшөөрсөн"
-                              : t.approval === "denied"
-                                ? "хүн татгалзсан"
-                                : t.name
-                        }
-                        start={t.start}
-                        end={tEnd}
-                        scale={scale}
-                        color={t.failed ? "bg-red-500" : t.approval ? "bg-amber-500" : "bg-emerald-500"}
-                        running={t.end === undefined && live && !t.approval}
-                      />
+                      <div key={t.id}>
+                        <Row
+                          indent
+                          label={TOOL_LABELS[t.name] ?? t.name}
+                          sub={isAgent ? (t.subSteps ? `${t.subSteps} LLM хүсэлт` : "") : approvalText(t.approval, t.name)}
+                          start={t.start}
+                          end={tEnd}
+                          scale={scale}
+                          color={
+                            t.failed ? "bg-red-500" : isAgent ? "bg-teal-500" : t.approval ? "bg-amber-500" : "bg-emerald-500"
+                          }
+                          running={t.end === undefined && live && !t.approval}
+                        />
+                        {(t.subs ?? []).map((u) => (
+                          <Row
+                            key={u.id}
+                            deep
+                            label={TOOL_LABELS[u.name] ?? u.name}
+                            sub={approvalText(u.approval, u.name)}
+                            start={u.start}
+                            end={u.end ?? (live && !u.approval ? Math.max(now, u.start) : u.start)}
+                            scale={scale}
+                            color={u.approval ? "bg-amber-500" : "bg-emerald-500"}
+                            running={u.end === undefined && live && !u.approval}
+                          />
+                        ))}
+                      </div>
                     );
                   })}
                   {s.textAt !== undefined && (
@@ -298,8 +382,9 @@ export function AgentPanel({
           </div>
         }
         {run.error && <p className="mt-2 text-red-600">{run.error}</p>}
-        <div className="mt-2 flex gap-3 text-zinc-500">
+        <div className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-zinc-500">
           <Legend color="bg-blue-500" text="LLM алхам" />
+          <Legend color="bg-teal-500" text="Мэргэжилтэн агент" />
           <Legend color="bg-emerald-500" text="Tool" />
           <Legend color="bg-amber-500" text="Зөвшөөрөл" />
           <Legend color="bg-violet-500" text="Хариу" />
@@ -338,6 +423,7 @@ function Row({
   scale,
   color,
   indent,
+  deep,
   running,
 }: {
   label: string;
@@ -347,15 +433,17 @@ function Row({
   scale: number;
   color: string;
   indent?: boolean;
+  /** Мэргэжилтэн агентын доторх tool: нэг шат гүн догол. */
+  deep?: boolean;
   running?: boolean;
 }) {
   const left = Math.min((start / scale) * 100, 100);
   const width = Math.max(((end - start) / scale) * 100, 0.8);
   return (
-    <div className={`py-1 ${indent ? "pl-3" : ""}`}>
+    <div className={`py-1 ${deep ? "pl-6" : indent ? "pl-3" : ""}`}>
       <div className="flex items-baseline justify-between gap-2">
         <span className="truncate">
-          <span className={indent ? "" : "font-medium"}>{label}</span>
+          <span className={indent || deep ? "" : "font-medium"}>{label}</span>
           {sub && <span className="ml-1.5 text-zinc-400">{sub}</span>}
         </span>
         <span className="shrink-0 tabular-nums text-zinc-600">{fmtMs(end - start)}</span>

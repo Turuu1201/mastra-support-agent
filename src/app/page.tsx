@@ -8,6 +8,12 @@ import { AgentPanel } from "./agent-panel";
 type Row = Record<string, string | number | null>;
 type ShopData = { orders: Row[]; tickets: Row[]; products: Row[] };
 
+const AGENT_LABELS: Record<string, string> = {
+  salesAgent: "Борлуулалтын агент",
+  orderAgent: "Захиалгын агент",
+  knowledgeAgent: "Мэдлэгийн сангийн агент",
+};
+
 const TOOL_LABELS: Record<string, string> = {
   searchProducts: "Бараа хайх",
   getOrder: "Захиалга шалгах",
@@ -105,7 +111,7 @@ function AccessGate({ onUnlock }: { onUnlock: () => void }) {
           onChange={(e) => setCode(e.target.value)}
           placeholder="Нэвтрэх код"
           autoFocus
-          className="mt-4 w-full rounded-xl border border-zinc-300 px-4 py-2.5 text-sm outline-none focus:border-zinc-900"
+          className="mt-4 w-full rounded-xl border border-zinc-300 px-4 py-2.5 text-base outline-none focus:border-zinc-900 md:text-sm"
         />
         {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
         <button
@@ -126,6 +132,8 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
   const bottomRef = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<"trace" | "db">("trace");
   const [liveMs, setLiveMs] = useState(0);
+  // Гар утсан дээр самбар нь бүтэн дэлгэцийн давхарга болж нээгдэнэ.
+  const [panelOpen, setPanelOpen] = useState(false);
 
   const transport = useMemo(
     () =>
@@ -196,32 +204,48 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
     setInput("");
   };
 
+  const [resetting, setResetting] = useState(false);
   const resetDb = async () => {
-    const res = await fetch("/api/data", { method: "POST" });
-    if (res.ok) setData(await res.json());
+    if (resetting) return;
+    setResetting(true);
+    try {
+      const res = await fetch("/api/data", { method: "POST" });
+      if (res.ok) setData(await res.json());
+    } finally {
+      setResetting(false);
+    }
   };
 
   return (
     <div className="flex h-dvh bg-zinc-50 text-zinc-900">
       {/* Чат */}
       <main className="flex min-w-0 flex-1 flex-col">
-        <header className="flex items-center justify-between border-b border-zinc-200 bg-white px-5 py-3">
-          <div>
-            <h1 className="text-base font-semibold">ТехМаркет туслах</h1>
-            <p className="text-xs text-zinc-500">Mastra + Gemini агентын туршилт</p>
+        <header className="flex items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-3 md:px-5">
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold">ТехМаркет туслах</h1>
+            <p className="truncate text-xs text-zinc-500">Mastra + Gemini агентын туршилт</p>
           </div>
-          <button
-            onClick={onNewChat}
-            className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100"
-          >
-            Шинэ чат
-          </button>
+          <div className="flex shrink-0 gap-2">
+            <button
+              onClick={() => setPanelOpen(true)}
+              className="relative rounded-lg border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100 md:hidden"
+            >
+              Самбар
+              {busy && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 animate-pulse rounded-full bg-emerald-500" />}
+            </button>
+            <button
+              onClick={onNewChat}
+              className="rounded-lg border border-zinc-300 px-3 py-1.5 text-sm hover:bg-zinc-100"
+            >
+              Шинэ чат
+            </button>
+          </div>
         </header>
 
-        <div className="flex-1 overflow-y-auto px-5 py-6">
+        <div className="flex-1 overflow-y-auto px-4 py-5 md:px-5 md:py-6">
           <div className="mx-auto flex max-w-2xl flex-col gap-4">
             {messages.length === 0 && (
-              <div className="mt-8">
+              <div className="mt-2 md:mt-8">
                 <p className="mb-3 text-sm text-zinc-500">Жишээ асуултууд:</p>
                 <div className="grid gap-2 sm:grid-cols-2">
                   {EXAMPLES.map((q) => (
@@ -239,7 +263,7 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
 
             {messages.map((m) => (
               <div key={m.id} className={m.role === "user" ? "flex justify-end" : "flex justify-start"}>
-                <div className={m.role === "user" ? "max-w-[85%]" : "w-full max-w-[85%]"}>
+                <div className={m.role === "user" ? "max-w-[90%] md:max-w-[85%]" : "w-full md:max-w-[85%]"}>
                   {m.parts.map((part, i) => {
                     if (part.type === "text") {
                       if (!part.text) return null;
@@ -261,6 +285,7 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
                         <ToolCall
                           key={i}
                           part={part as unknown as ToolPart}
+                          parts={m.parts as unknown as DataPart[]}
                           onApproval={(id, approved) =>
                             void addToolApprovalResponse({
                               id,
@@ -292,7 +317,7 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
             e.preventDefault();
             send(input);
           }}
-          className="border-t border-zinc-200 bg-white px-5 py-4"
+          className="border-t border-zinc-200 bg-white px-3 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-5 md:py-4"
         >
           <div className="mx-auto flex max-w-2xl gap-2">
             <input
@@ -300,13 +325,13 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
               onChange={(e) => setInput(e.target.value)}
               placeholder={awaitingApproval ? "Эхлээд дээрх үйлдлийг зөвшөөрөх эсэхээ сонгоно уу" : "Асуултаа бичнэ үү…"}
               disabled={awaitingApproval}
-              className="flex-1 rounded-xl border border-zinc-300 px-4 py-2.5 text-sm outline-none focus:border-zinc-900 disabled:bg-zinc-100"
+              className="min-w-0 flex-1 rounded-xl border border-zinc-300 px-4 py-2.5 text-base outline-none focus:border-zinc-900 disabled:bg-zinc-100 md:text-sm"
             />
             {busy ? (
               <button
                 type="button"
                 onClick={() => void stop()}
-                className="rounded-xl border border-zinc-300 px-4 py-2.5 text-sm hover:bg-zinc-100"
+                className="shrink-0 rounded-xl border border-zinc-300 px-4 py-2.5 text-sm hover:bg-zinc-100"
               >
                 Зогсоох
               </button>
@@ -314,7 +339,7 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
               <button
                 type="submit"
                 disabled={!input.trim()}
-                className="rounded-xl bg-zinc-900 px-4 py-2.5 text-sm text-white disabled:opacity-40"
+                className="shrink-0 rounded-xl bg-zinc-900 px-4 py-2.5 text-sm text-white disabled:opacity-40"
               >
                 Илгээх
               </button>
@@ -324,8 +349,10 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
       </main>
 
       {/* Баруун тал: агентын ажиллагаа / өгөгдлийн сан */}
-      <aside className="hidden w-[28rem] shrink-0 flex-col overflow-y-auto border-l border-zinc-200 bg-white md:flex">
-        <div className="sticky top-0 z-10 flex items-center justify-between border-b border-zinc-200 bg-white px-4 py-2.5">
+      <aside
+        className={`${panelOpen ? "fixed inset-0 z-30 flex" : "hidden"} w-full shrink-0 flex-col overflow-y-auto bg-white md:static md:z-auto md:flex md:w-[28rem] md:border-l md:border-zinc-200`}
+      >
+        <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 border-b border-zinc-200 bg-white px-4 py-2.5">
           <div className="flex gap-1 rounded-lg bg-zinc-100 p-1 text-sm">
             <button
               onClick={() => setTab("trace")}
@@ -341,10 +368,20 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
             </button>
           </div>
           {tab === "db" && (
-            <button onClick={resetDb} className="text-xs text-zinc-500 underline hover:text-zinc-900">
-              Анхны төлөвт буцаах
+            <button
+              onClick={resetDb}
+              disabled={resetting}
+              className="text-xs text-zinc-500 underline hover:text-zinc-900 disabled:no-underline disabled:opacity-60"
+            >
+              {resetting ? "Буцааж байна…" : "Анхны төлөвт буцаах"}
             </button>
           )}
+          <button
+            onClick={() => setPanelOpen(false)}
+            className="order-first w-full rounded-lg border border-zinc-300 px-3 py-1.5 text-left text-sm hover:bg-zinc-100 md:hidden"
+          >
+            ← Чат руу буцах
+          </button>
         </div>
         {tab === "trace" ? (
           <AgentPanel messages={messages} busy={busy} liveMs={liveMs} />
@@ -414,6 +451,7 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
 type ToolPart = {
   type: string;
   toolName?: string;
+  toolCallId?: string;
   state: string;
   input?: unknown;
   output?: unknown;
@@ -422,21 +460,52 @@ type ToolPart = {
   approval?: { id: string; approved?: boolean };
 };
 
-function ToolCall({ part, onApproval }: { part: ToolPart; onApproval: (id: string, approved: boolean) => void }) {
+/** Серверээс ирдэг нэмэлт өгөгдөл: мэргэжилтэн агентын явц, зөвшөөрөл хүссэн tool-ийн мэдээлэл. */
+type SubTool = { id: string; name: string; args?: unknown; result?: unknown; done: boolean };
+type DataPart = {
+  type: string;
+  id?: string;
+  data?: {
+    // data-tool-agent
+    agent?: string;
+    parent?: string;
+    tools?: SubTool[];
+    // data-tool-call-approval
+    toolName?: string;
+    delegatedToolName?: string;
+    args?: Record<string, unknown>;
+  };
+};
+
+function ToolCall({
+  part,
+  parts,
+  onApproval,
+}: {
+  part: ToolPart;
+  parts: DataPart[];
+  onApproval: (id: string, approved: boolean) => void;
+}) {
   const name = part.type === "dynamic-tool" ? (part.toolName ?? "tool") : part.type.slice(5);
   const done = part.state === "output-available";
   const failed = part.state === "output-error";
   const denied = part.state === "output-denied";
+  // Гол агент асуултыг мэргэжилтэн агент руу дамжуулсан: tool-ийн нэр "agent-<нэр>".
+  const agentKey = name.startsWith("agent-") ? name.slice(6) : null;
 
   // Агент зөвшөөрөл шаарддаг tool дуудсан: хүн шийдэх хүртэл tool ажиллахгүй.
   if (part.state === "approval-requested" && part.approval) {
     const approvalId = part.approval.id;
-    const input = (part.input ?? {}) as { orderId?: string; reason?: string };
+    // Мэргэжилтэн агентын дотор зогссон бол жинхэнэ tool-ийн нэр, оролт тусдаа хэсэгт ирдэг.
+    const request = parts.find((p) => p.type === "data-tool-call-approval" && p.id === part.toolCallId)?.data;
+    const toolName = request?.delegatedToolName ?? request?.toolName ?? name;
+    const input = (request?.args ?? (agentKey ? {} : part.input) ?? {}) as { orderId?: string; reason?: string };
     return (
       <div className="mb-2 rounded-xl border border-amber-300 bg-amber-50 px-4 py-3 text-sm">
-        <div className="font-medium text-amber-900">Зөвшөөрөл шаардлагатай: {TOOL_LABELS[name] ?? name}</div>
+        <div className="font-medium text-amber-900">Зөвшөөрөл шаардлагатай: {TOOL_LABELS[toolName] ?? toolName}</div>
+        {agentKey && <p className="mt-0.5 text-xs text-amber-900/70">{AGENT_LABELS[agentKey] ?? agentKey} хүсэж байна</p>}
         <p className="mt-1 text-amber-900/80">
-          {name === "cancelOrder" && input.orderId
+          {toolName === "cancelOrder" && input.orderId
             ? `Агент ${input.orderId} захиалгыг цуцлах гэж байна. Цуцалсны дараа сэргээх боломжгүй.`
             : "Агент энэ үйлдлийг хийхийн өмнө таны зөвшөөрлийг хүсэж байна."}
         </p>
@@ -459,15 +528,74 @@ function ToolCall({ part, onApproval }: { part: ToolPart; onApproval: (id: strin
     );
   }
 
+  const status = (
+    <>
+      {denied && <span className="text-zinc-500">хэрэглэгч татгалзсан</span>}
+      {done && part.approval?.approved && <span className="text-zinc-500">хэрэглэгч зөвшөөрсөн</span>}
+      {!done && !failed && !denied && <span className="text-zinc-400">ажиллаж байна…</span>}
+    </>
+  );
+  const icon = failed ? "⚠️" : denied ? "🚫" : done ? "✅" : "⏳";
+
+  if (agentKey) {
+    // Нэг дамжуулалтын явц хэд хэдэн хэсэгт (зөвшөөрлийн өмнө ба дараа) хуваагдаж ирж болно: tool-уудыг нэгтгэнэ.
+    const tools = new Map<string, SubTool>();
+    for (const p of parts) {
+      if (p.type !== "data-tool-agent" || p.data?.parent !== part.toolCallId) continue;
+      for (const t of p.data?.tools ?? []) tools.set(t.id, { ...tools.get(t.id), ...t });
+    }
+    const task = (part.input as { prompt?: string } | undefined)?.prompt;
+    const answer = (part.output as { text?: string } | undefined)?.text;
+    return (
+      <details className="mb-2 rounded-xl border border-teal-200 bg-teal-50/60 text-xs">
+        <summary className="flex cursor-pointer flex-wrap items-center gap-x-2 gap-y-0.5 px-3 py-2">
+          <span>{icon}</span>
+          <span className="font-medium">{AGENT_LABELS[agentKey] ?? agentKey} рүү дамжуулсан</span>
+          {tools.size > 0 && (
+            <span className="text-zinc-500">{[...tools.values()].map((t) => TOOL_LABELS[t.name] ?? t.name).join(" → ")}</span>
+          )}
+          {status}
+        </summary>
+        <div className="border-t border-teal-200 px-3 py-2">
+          {task && (
+            <>
+              <div className="mb-1 text-zinc-500">Даалгавар</div>
+              <p className="mb-2 whitespace-pre-wrap">{task}</p>
+            </>
+          )}
+          {[...tools.values()].map((t) => (
+            <div key={t.id} className="mb-2 rounded-lg border border-zinc-200 bg-white px-2.5 py-2">
+              <div className="mb-1">
+                <span className="font-medium">{TOOL_LABELS[t.name] ?? t.name}</span>{" "}
+                <span className="font-mono text-zinc-500">{t.name}</span>
+              </div>
+              <pre className="overflow-x-auto whitespace-pre-wrap font-mono text-zinc-600">{JSON.stringify(t.args)}</pre>
+              {t.done && (
+                <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap font-mono">
+                  {JSON.stringify(t.result, null, 2)}
+                </pre>
+              )}
+            </div>
+          ))}
+          {answer && (
+            <>
+              <div className="mb-1 text-zinc-500">Мэргэжилтний хариу</div>
+              <p className="whitespace-pre-wrap">{answer}</p>
+            </>
+          )}
+          {failed && <div className="text-red-600">{part.errorText}</div>}
+        </div>
+      </details>
+    );
+  }
+
   return (
     <details className="mb-2 rounded-xl border border-zinc-200 bg-zinc-100/70 text-xs">
       <summary className="flex cursor-pointer items-center gap-2 px-3 py-2">
-        <span>{failed ? "⚠️" : denied ? "🚫" : done ? "✅" : "⏳"}</span>
+        <span>{icon}</span>
         <span className="font-medium">{TOOL_LABELS[name] ?? name}</span>
         <span className="font-mono text-zinc-500">{name}</span>
-        {denied && <span className="text-zinc-500">хэрэглэгч татгалзсан</span>}
-        {done && part.approval?.approved && <span className="text-zinc-500">хэрэглэгч зөвшөөрсөн</span>}
-        {!done && !failed && !denied && <span className="text-zinc-400">ажиллаж байна…</span>}
+        {status}
       </summary>
       <div className="border-t border-zinc-200 px-3 py-2">
         <div className="mb-1 text-zinc-500">Оролт</div>

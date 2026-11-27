@@ -74,19 +74,31 @@ async function init(db: Client) {
 }
 
 /** Бүх хүснэгтийг цэвэрлээд жишээ өгөгдлөөр дахин дүүргэнэ. */
+// Цэвэрлэх, дүүргэх хоёрыг нэг transaction-д хийнэ: зэрэг ирсэн хүсэлтүүд бие биенээ эвдэхгүй,
+// бусад instance хүснэгтгүй завсрын төлөв харахгүй.
 export async function resetDb() {
   const db = getClient();
-  await db.executeMultiple(`
-    DROP TABLE IF EXISTS order_items; DROP TABLE IF EXISTS orders;
-    DROP TABLE IF EXISTS tickets; DROP TABLE IF EXISTS products;
-    DROP TABLE IF EXISTS customers; DROP TABLE IF EXISTS policies;
-  `);
   await db.executeMultiple(SCHEMA);
-  await seed(db);
+  await db.batch(
+    [
+      "DELETE FROM order_items",
+      "DELETE FROM orders",
+      "DELETE FROM tickets",
+      "DELETE FROM products",
+      "DELETE FROM customers",
+      "DELETE FROM sqlite_sequence WHERE name = 'tickets'",
+      ...seedStatements(),
+    ],
+    "write",
+  );
   ready = Promise.resolve();
 }
 
 async function seed(db: Client) {
+  await db.batch(seedStatements(), "write");
+}
+
+function seedStatements() {
   const customers: [number, string, string, string][] = [
     [1, "Бат-Эрдэнэ", "99110001", "bat@example.mn"],
     [2, "Сарангэрэл", "88110002", "saraa@example.mn"],
@@ -127,7 +139,7 @@ async function seed(db: Client) {
     ...orders.map((a) => ({ sql: "INSERT INTO orders (id,customer_id,status,total,delivery_address,created_at) VALUES (?,?,?,?,?,?)", args: a })),
     ...items.map((a) => ({ sql: "INSERT INTO order_items (order_id,product_id,quantity,unit_price) VALUES (?,?,?,?)", args: a })),
   ];
-  await db.batch(stmts, "write");
+  return stmts;
 }
 
 // Хажуугийн самбарт харуулах DB-ийн одоогийн төлөв.
