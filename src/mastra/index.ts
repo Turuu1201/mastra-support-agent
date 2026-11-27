@@ -1,6 +1,6 @@
 import { Mastra } from "@mastra/core";
 import { LibSQLStore } from "@mastra/libsql";
-import { dbUrl } from "@/lib/data-dir";
+import { dbConfig } from "@/lib/data-dir";
 import { supportAgent } from "./agents/support-agent";
 
 // Аль ч нэрээр өгсөн Gemini түлхүүрийг таниулна.
@@ -16,5 +16,5 @@ export const hasGeminiKey = Boolean(key);
 export const mastra = new Mastra({
   agents: { supportAgent },
   // Чатын түүх (memory) энд хадгалагдана.
-  storage: new LibSQLStore({ id: "mastra-storage", url: dbUrl("mastra.db") }),
+  storage: new LibSQLStore({ id: "mastra-storage", ...dbConfig("mastra.db") }),
 });

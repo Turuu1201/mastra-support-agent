@@ -1,5 +1,5 @@
 import { LibSQLVector } from "@mastra/libsql";
-import { dbUrl } from "./data-dir";
+import { dbConfig } from "./data-dir";
 import { embedQuery } from "./embedding";
 // `npm run ingest`-ээр үүсгэсэн индекс: баримтын хэсгүүд ба тэдгээрийн вектор.
 import indexFile from "../knowledge/index.json";
@@ -18,7 +18,7 @@ let ready: Promise<void> | undefined;
  * index.json-оос уншаад libSQL-ийн вектор индекст хуулна (сервер анх асах үед нэг удаа).
  */
 async function getStore(): Promise<LibSQLVector> {
-  store ??= new LibSQLVector({ id: "knowledge-vector", url: dbUrl("knowledge.db") });
+  store ??= new LibSQLVector({ id: "knowledge-vector", ...dbConfig("knowledge.db") });
   const s = store;
   ready ??= (async () => {
     const existing = await s.listIndexes();

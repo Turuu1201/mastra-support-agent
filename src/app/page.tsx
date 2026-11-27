@@ -158,7 +158,10 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
     transport,
     // Хүн зөвшөөрөх/татгалзах товч дарсны дараа хариуг сервер рүү автоматаар илгээж, агентыг үргэлжлүүлнэ.
     sendAutomaticallyWhen: lastAssistantMessageIsCompleteWithApprovalResponses,
-    onFinish: () => void refreshData(),
+    // Сервер tool ажилласны дараа DB-ийн төлөвийг урсгалаар илгээдэг: самбар бодит цагт шинэчлэгдэнэ.
+    onData: (part) => {
+      if (part.type === "data-shop") setData(part.data as Parameters<typeof setData>[0]);
+    },
   });
 
   useEffect(() => {
@@ -194,8 +197,8 @@ function Chat({ threadId, onNewChat }: { threadId: string; onNewChat: () => void
   };
 
   const resetDb = async () => {
-    await fetch("/api/data", { method: "POST" });
-    await refreshData();
+    const res = await fetch("/api/data", { method: "POST" });
+    if (res.ok) setData(await res.json());
   };
 
   return (

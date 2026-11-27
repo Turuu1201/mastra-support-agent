@@ -1,5 +1,5 @@
 import { createClient, type Client } from "@libsql/client";
-import { dbUrl } from "./data-dir";
+import { dbConfig } from "./data-dir";
 
 // Дэлгүүрийн (бизнесийн) өгөгдлийн сан — SQLite файл: data/shop.db
 // Mastra-ийн санах ой (чатын түүх) тусдаа data/mastra.db файлд хадгалагдана.
@@ -9,7 +9,7 @@ let ready: Promise<void> | null = null;
 
 function getClient(): Client {
   if (!client) {
-    client = createClient({ url: dbUrl("shop.db") });
+    client = createClient(dbConfig("shop.db"));
   }
   return client;
 }
@@ -17,7 +17,11 @@ function getClient(): Client {
 /** Схем + жишээ өгөгдөл бэлэн болсон client буцаана. */
 export async function getDb(): Promise<Client> {
   const db = getClient();
-  if (!ready) ready = init(db);
+  // Алдаа гарвал (жишээ нь хоёр instance зэрэг seed хийвэл) дараагийн хүсэлтэд дахин оролдоно.
+  ready ??= init(db).catch((e) => {
+    ready = null;
+    throw e;
+  });
   await ready;
   return db;
 }
@@ -124,4 +128,22 @@ async function seed(db: Client) {
     ...items.map((a) => ({ sql: "INSERT INTO order_items (order_id,product_id,quantity,unit_price) VALUES (?,?,?,?)", args: a })),
   ];
   await db.batch(stmts, "write");
+}
+
+// Хажуугийн самбарт харуулах DB-ийн одоогийн төлөв.
+export async function shopSnapshot() {
+  const db = await getDb();
+  const [orders, tickets, products] = await Promise.all([
+    db.execute(
+      `SELECT o.id, o.status, o.total, c.name AS customer, c.phone
+       FROM orders o JOIN customers c ON c.id = o.customer_id ORDER BY o.id`,
+    ),
+    db.execute("SELECT id, subject, priority, status, order_id, customer_phone FROM tickets ORDER BY id DESC"),
+    db.execute("SELECT id, name, price, stock FROM products ORDER BY id"),
+  ]);
+  return {
+    orders: orders.rows.map((r) => ({ ...r })),
+    tickets: tickets.rows.map((r) => ({ ...r })),
+    products: products.rows.map((r) => ({ ...r })),
+  };
 }

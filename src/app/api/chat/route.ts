@@ -2,6 +2,7 @@ import { handleChatStream } from "@mastra/ai-sdk";
 import { createUIMessageStreamResponse } from "ai";
 import { mastra, hasGeminiKey } from "@/mastra";
 import { chatRateLimit, isAuthorized, unauthorized } from "@/lib/guard";
+import { shopSnapshot } from "@/lib/db";
 
 export const maxDuration = 60;
 
@@ -67,7 +68,16 @@ export async function POST(req: Request) {
   type Chunk = { type: string; toolName?: string; toolCallId?: string; errorText?: string };
   const traced = (stream as unknown as ReadableStream<Chunk>).pipeThrough(
     new TransformStream<Chunk, unknown>({
-      transform(chunk, controller) {
+      async transform(chunk, controller) {
+        // Tool ажилласан яг энэ серверийн DB-ийн төлөвийг урсгалд нэмж илгээнэ.
+        // Vercel дээр /api/data өөр instance дээр ажиллаж хуучин өгөгдөл буцааж болох тул самбар үүнийг ашиглана.
+        const snapshot = async () => {
+          try {
+            controller.enqueue({ type: "data-shop", data: await shopSnapshot(), transient: true });
+          } catch {
+            /* самбар заавал биш */
+          }
+        };
         const trace = (data: Record<string, unknown>) =>
           controller.enqueue({ type: "data-trace", data: { t: Date.now() - t0, ...data } });
 
@@ -88,6 +98,7 @@ export async function POST(req: Request) {
           case "tool-output-error":
             controller.enqueue(chunk);
             trace({ ev: "tool-result", toolCallId: chunk.toolCallId, failed: chunk.type === "tool-output-error" });
+            await snapshot();
             return;
           // Human-in-the-loop: tool зөвшөөрөл хүлээж зогссон / хүн татгалзсан.
           case "tool-approval-request":
@@ -113,6 +124,7 @@ export async function POST(req: Request) {
             return;
           case "finish":
             trace({ ev: "finish", usage: totalUsage, model: modelId });
+            await snapshot();
             controller.enqueue(chunk);
             return;
           default:
